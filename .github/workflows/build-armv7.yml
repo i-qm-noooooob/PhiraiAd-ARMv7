@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    name: Compile and package armeabi-v7a
+    name: Compile and package armeabi-v7a only
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     steps:
@@ -89,7 +89,7 @@ jobs:
       - name: Run packaging tests
         run: python3 -m unittest discover -s tests -v
 
-      - name: Add ARMv7 libraries alongside ARM64
+      - name: Replace ARM64 payload with ARMv7 libraries
         shell: bash
         run: |
           set -euo pipefail
@@ -129,7 +129,7 @@ jobs:
           zipalign -c -P 16 -v 4 PhiraiAd-v1.6.0-Android-armeabi-v7a-test.apk
           aapt dump badging PhiraiAd-v1.6.0-Android-armeabi-v7a-test.apk > badging.txt
           grep -F "package: name='org.flos.phira.replica'" badging.txt
-          grep -E "^native-code:.*'armeabi-v7a'" badging.txt
+          grep -F "native-code: 'armeabi-v7a'" badging.txt
           rm -f armv7-test-signing.jks
           unset KEYSTORE_PASS
 

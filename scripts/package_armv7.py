@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add verified ARMv7 native libraries beside the original ARM64 payload."""
+"""Replace the ARM64 native payload with verified 32-bit ARM libraries."""
 from __future__ import annotations
 
 import argparse
@@ -11,11 +11,11 @@ from pathlib import Path
 
 ARM64_PREFIX = "lib/arm64-v8a/"
 ARMV7_PREFIX = "lib/armeabi-v7a/"
-REQUIRED_BASE_LIBRARIES = {
+EXPECTED_BASE_LIBRARIES = {
     ARM64_PREFIX + "libphira.so",
     ARM64_PREFIX + "libc++_shared.so",
 }
-NEW_LIBRARIES = {
+EXPECTED_OUTPUT_LIBRARIES = {
     ARMV7_PREFIX + "libphira.so",
     ARMV7_PREFIX + "libc++_shared.so",
 }
@@ -49,31 +49,31 @@ def package_apk(base_apk: Path, native_lib: bytes, cxx_lib: bytes, output_apk: P
             raise ValueError("Input is not the expected Android application APK")
 
         base_native = {name for name in names if name.startswith("lib/")}
-        missing = REQUIRED_BASE_LIBRARIES - base_native
-        if missing:
-            raise ValueError(f"Base APK is missing native libraries: {sorted(missing)}")
-        collisions = NEW_LIBRARIES & base_native
-        if collisions:
-            raise ValueError(f"Base APK already contains ARMv7 slots: {sorted(collisions)}")
+        if base_native != EXPECTED_BASE_LIBRARIES:
+            raise ValueError(
+                "Unexpected native library layout in base APK: "
+                f"expected {sorted(EXPECTED_BASE_LIBRARIES)}, found {sorted(base_native)}"
+            )
 
         with zipfile.ZipFile(output_apk, "w") as dst:
             for info in src.infolist():
                 if info.filename.startswith("META-INF/"):
                     continue  # Remove old signatures before re-signing.
+                if info.filename.startswith("lib/"):
+                    continue  # The ARM64 payload is intentionally removed.
                 dst.writestr(info, src.read(info))
             for name, payload in replacements.items():
                 # Stored entries are aligned by zipalign in the workflow.
                 dst.writestr(name, payload, compress_type=zipfile.ZIP_STORED)
 
-    expected_native = base_native | NEW_LIBRARIES
     with zipfile.ZipFile(output_apk, "r") as result:
         bad_entry = result.testzip()
         if bad_entry is not None:
             raise ValueError(f"APK ZIP CRC check failed at {bad_entry}")
         final_names = result.namelist()
         final_native = {name for name in final_names if name.startswith("lib/")}
-        if final_native != expected_native:
-            raise ValueError(f"Final APK native entries differ: {sorted(final_native)}")
+        if final_native != EXPECTED_OUTPUT_LIBRARIES:
+            raise ValueError(f"Final APK is not ARMv7-only: {sorted(final_native)}")
         if any(name.startswith("META-INF/") for name in final_names):
             raise ValueError("Stale APK signature metadata remains in the output")
         for name, expected in replacements.items():
@@ -81,12 +81,11 @@ def package_apk(base_apk: Path, native_lib: bytes, cxx_lib: bytes, output_apk: P
                 raise ValueError(f"Final APK does not contain the requested {name}")
 
     report = {
-        "abiAdded": "armeabi-v7a",
-        "abiPreserved": "arm64-v8a",
+        "abi": "armeabi-v7a",
+        "arm64Removed": True,
         "baseApk": base_apk.name,
         "outputApk": output_apk.name,
-        "nativeLibrariesAdded": sorted(NEW_LIBRARIES),
-        "nativeLibrariesPreserved": sorted(base_native),
+        "nativeLibraries": sorted(EXPECTED_OUTPUT_LIBRARIES),
         "libphiraSha256": hashlib.sha256(native_lib).hexdigest(),
         "libcxxSha256": hashlib.sha256(cxx_lib).hexdigest(),
         "apkSha256": hashlib.sha256(output_apk.read_bytes()).hexdigest(),

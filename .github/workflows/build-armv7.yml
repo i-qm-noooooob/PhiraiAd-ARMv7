@@ -89,7 +89,7 @@ jobs:
       - name: Run packaging tests
         run: python3 -m unittest discover -s tests -v
 
-      - name: Replace ARM64 libraries with ARMv7 libraries
+      - name: Add ARMv7 libraries alongside ARM64
         shell: bash
         run: |
           set -euo pipefail
@@ -104,7 +104,7 @@ jobs:
         run: |
           set -euo pipefail
           KEYSTORE_PASS="$(openssl rand -hex 24)"
-          keytool -genkeypair -noprompt -v \
+          keytool -genkeypair -noprompt -v -storetype JKS \
             -keystore armv7-test-signing.jks \
             -storepass "$KEYSTORE_PASS" \
             -keypass "$KEYSTORE_PASS" \
@@ -129,7 +129,7 @@ jobs:
           zipalign -c -P 16 -v 4 PhiraiAd-v1.6.0-Android-armeabi-v7a-test.apk
           aapt dump badging PhiraiAd-v1.6.0-Android-armeabi-v7a-test.apk > badging.txt
           grep -F "package: name='org.flos.phira.replica'" badging.txt
-          grep -F "native-code: 'armeabi-v7a'" badging.txt
+          grep -E "^native-code:.*'armeabi-v7a'" badging.txt
           rm -f armv7-test-signing.jks
           unset KEYSTORE_PASS
 

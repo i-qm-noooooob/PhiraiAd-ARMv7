@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Replace the two ARM64 native payloads with verified ARMv7 libraries."""
+"""Add verified ARMv7 native libraries beside the original ARM64 payload."""
 from __future__ import annotations
 
 import argparse
-import copy
 import hashlib
 import json
 import struct
@@ -12,7 +11,14 @@ from pathlib import Path
 
 ARM64_PREFIX = "lib/arm64-v8a/"
 ARMV7_PREFIX = "lib/armeabi-v7a/"
-EXPECTED_LIBRARIES = {"libphira.so", "libc++_shared.so"}
+REQUIRED_BASE_LIBRARIES = {
+    ARM64_PREFIX + "libphira.so",
+    ARM64_PREFIX + "libc++_shared.so",
+}
+NEW_LIBRARIES = {
+    ARMV7_PREFIX + "libphira.so",
+    ARMV7_PREFIX + "libc++_shared.so",
+}
 
 VIDEO_MARKER = b"PHIRA_REPLICA_VIDEO_ENABLED_FFMPEG_V1\0"
 PRACTICE_LAYOUT_MARKER = b"PHIRAIAD_PRACTICE_LAYOUT_70_SHIFT10_BN_ROWS_V2\0"
@@ -33,7 +39,6 @@ def package_apk(base_apk: Path, native_lib: bytes, cxx_lib: bytes, output_apk: P
         ARMV7_PREFIX + "libphira.so": native_lib,
         ARMV7_PREFIX + "libc++_shared.so": cxx_lib,
     }
-    old_paths = {ARM64_PREFIX + name for name in EXPECTED_LIBRARIES}
     output_apk.parent.mkdir(parents=True, exist_ok=True)
 
     with zipfile.ZipFile(base_apk, "r") as src:
@@ -43,47 +48,45 @@ def package_apk(base_apk: Path, native_lib: bytes, cxx_lib: bytes, output_apk: P
         if "AndroidManifest.xml" not in names or "classes.dex" not in names:
             raise ValueError("Input is not the expected Android application APK")
 
-        native_entries = {name for name in names if name.startswith("lib/")}
-        if native_entries != old_paths:
-            raise ValueError(
-                "Unexpected native library layout in base APK: "
-                f"expected {sorted(old_paths)}, found {sorted(native_entries)}"
-            )
+        base_native = {name for name in names if name.startswith("lib/")}
+        missing = REQUIRED_BASE_LIBRARIES - base_native
+        if missing:
+            raise ValueError(f"Base APK is missing native libraries: {sorted(missing)}")
+        collisions = NEW_LIBRARIES & base_native
+        if collisions:
+            raise ValueError(f"Base APK already contains ARMv7 slots: {sorted(collisions)}")
 
         with zipfile.ZipFile(output_apk, "w") as dst:
             for info in src.infolist():
-                name = info.filename
-                if name.startswith("META-INF/"):
-                    continue
-                if name.startswith("lib/"):
-                    new_name = ARMV7_PREFIX + name.rsplit("/", 1)[-1]
-                    updated = copy.copy(info)
-                    updated.filename = new_name
-                    updated.compress_type = zipfile.ZIP_STORED
-                    dst.writestr(updated, replacements[new_name])
-                else:
-                    dst.writestr(info, src.read(info))
+                if info.filename.startswith("META-INF/"):
+                    continue  # Remove old signatures before re-signing.
+                dst.writestr(info, src.read(info))
+            for name, payload in replacements.items():
+                # Stored entries are aligned by zipalign in the workflow.
+                dst.writestr(name, payload, compress_type=zipfile.ZIP_STORED)
 
+    expected_native = base_native | NEW_LIBRARIES
     with zipfile.ZipFile(output_apk, "r") as result:
         bad_entry = result.testzip()
         if bad_entry is not None:
             raise ValueError(f"APK ZIP CRC check failed at {bad_entry}")
         final_names = result.namelist()
         final_native = {name for name in final_names if name.startswith("lib/")}
-        if final_native != set(replacements):
-            raise ValueError(f"Final APK has unexpected native libraries: {sorted(final_native)}")
+        if final_native != expected_native:
+            raise ValueError(f"Final APK native entries differ: {sorted(final_native)}")
         if any(name.startswith("META-INF/") for name in final_names):
             raise ValueError("Stale APK signature metadata remains in the output")
-        if result.read(ARMV7_PREFIX + "libphira.so") != native_lib:
-            raise ValueError("Final APK does not contain the requested libphira.so")
-        if result.read(ARMV7_PREFIX + "libc++_shared.so") != cxx_lib:
-            raise ValueError("Final APK does not contain the requested libc++_shared.so")
+        for name, expected in replacements.items():
+            if result.read(name) != expected:
+                raise ValueError(f"Final APK does not contain the requested {name}")
 
     report = {
-        "abi": "armeabi-v7a",
+        "abiAdded": "armeabi-v7a",
+        "abiPreserved": "arm64-v8a",
         "baseApk": base_apk.name,
         "outputApk": output_apk.name,
-        "nativeLibraries": sorted(replacements),
+        "nativeLibrariesAdded": sorted(NEW_LIBRARIES),
+        "nativeLibrariesPreserved": sorted(base_native),
         "libphiraSha256": hashlib.sha256(native_lib).hexdigest(),
         "libcxxSha256": hashlib.sha256(cxx_lib).hexdigest(),
         "apkSha256": hashlib.sha256(output_apk.read_bytes()).hexdigest(),
